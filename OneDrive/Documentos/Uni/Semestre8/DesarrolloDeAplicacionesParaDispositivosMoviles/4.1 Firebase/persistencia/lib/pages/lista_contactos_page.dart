@@ -1,32 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../models/contacto.dart';
-import '../dao/contacto_dao.dart';
-import '../dao/contacto_dao_impl.dart';
+import '../providers/contacto_provider.dart';
+import '../exceptions/app_exceptions.dart';
 
+/// Pantalla principal que muestra la lista de contactos y permite
+/// realizar operaciones CRUD interactuando con el [ContactoProvider].
 class ListaContactosPage extends StatefulWidget {
+  const ListaContactosPage({super.key});
+
   @override
   _ListaContactosPageState createState() => _ListaContactosPageState();
 }
 
 class _ListaContactosPageState extends State<ListaContactosPage> {
-  final ContactoDao contactoDao = ContactoDaoImpl();
-  
-  // Controladores para capturar lo que el usuario escribe
   final TextEditingController _nombreController = TextEditingController();
   final TextEditingController _telefonoController = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
 
-  void _refrescarLista() {
-    setState(() {}); 
+  @override
+  void dispose() {
+    _nombreController.dispose();
+    _telefonoController.dispose();
+    super.dispose();
   }
 
-  // Este modal sirve para Crear (si no mandas contacto) o Editar (si mandas contacto)
+  /// Muestra un modal con un formulario para crear o editar un contacto.
+  /// Si [contactoExistente] es nulo, el formulario se abrirá en modo de creación.
   void _mostrarFormularioDialog([Contacto? contactoExistente]) {
-    // Si vamos a editar, llenamos los campos con los datos actuales
     if (contactoExistente != null) {
       _nombreController.text = contactoExistente.nombre;
       _telefonoController.text = contactoExistente.telefono;
     } else {
-      // Si vamos a crear uno nuevo, vaciamos los campos
       _nombreController.clear();
       _telefonoController.clear();
     }
@@ -36,45 +41,81 @@ class _ListaContactosPageState extends State<ListaContactosPage> {
       builder: (context) {
         return AlertDialog(
           title: Text(contactoExistente == null ? 'Nuevo Contacto' : 'Editar Contacto'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: _nombreController,
-                decoration: const InputDecoration(labelText: 'Nombre'),
-              ),
-              TextField(
-                controller: _telefonoController,
-                decoration: const InputDecoration(labelText: 'Teléfono'),
-                keyboardType: TextInputType.phone,
-              ),
-            ],
+          content: Form(
+            key: _formKey, 
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  controller: _nombreController,
+                  decoration: const InputDecoration(labelText: 'Nombre'),
+                  validator: (value) {
+                    if (value == null || value.isEmpty) return 'El nombre es obligatorio';
+                    return null;
+                  },
+                ),
+                TextFormField(
+                  controller: _telefonoController,
+                  decoration: const InputDecoration(labelText: 'Teléfono'),
+                  keyboardType: TextInputType.phone,
+                  validator: (value) {
+                    if (value == null || value.isEmpty) return 'El teléfono es obligatorio';
+                    if (value.length < 8) return 'Debe tener al menos 8 dígitos';
+                    return null;
+                  },
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context), // Cierra el modal sin hacer nada
+              onPressed: () => Navigator.pop(context),
               child: const Text('Cancelar'),
             ),
             ElevatedButton(
               onPressed: () async {
-                // Validación básica para no guardar datos vacíos
-                if (_nombreController.text.isEmpty || _telefonoController.text.isEmpty) return;
+                // Se ejecuta primero la validación visual básica del formulario
+                if (_formKey.currentState!.validate()) {
+                  final provider = context.read<ContactoProvider>();
+                  
+                  try {
+                    if (contactoExistente == null) {
+                      await provider.agregarContacto(Contacto(
+                        nombre: _nombreController.text,
+                        telefono: _telefonoController.text,
+                      ));
+                    } else {
+                      contactoExistente.nombre = _nombreController.text;
+                      contactoExistente.telefono = _telefonoController.text;
+                      await provider.actualizarContacto(contactoExistente);
+                    }
 
-                if (contactoExistente == null) {
-                  // CREATE: Guardar nuevo
-                  await contactoDao.insert(Contacto(
-                    nombre: _nombreController.text,
-                    telefono: _telefonoController.text,
-                  ));
-                } else {
-                  // UPDATE: Actualizar existente
-                  contactoExistente.nombre = _nombreController.text;
-                  contactoExistente.telefono = _telefonoController.text;
-                  await contactoDao.update(contactoExistente);
+                    // Cierra el modal si la operación fue exitosa
+                    if (context.mounted) Navigator.pop(context);
+
+                  } on ValidacionException catch (e) {
+                    // Manejo de reglas de negocio rotas
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('⚠️ $e'), backgroundColor: Colors.orange),
+                      );
+                    }
+                  } on BaseDatosException catch (e) {
+                    // Manejo de error crítico del sistema o base de datos
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('❌ $e'), backgroundColor: Colors.red),
+                      );
+                    }
+                  } catch (e) {
+                    // Captura de errores imprevistos
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error desconocido: $e'), backgroundColor: Colors.grey),
+                      );
+                    }
+                  }
                 }
-
-                Navigator.pop(context); // Cierra el modal
-                _refrescarLista(); // Actualiza la lista para ver los cambios
               },
               child: const Text('Guardar'),
             ),
@@ -86,57 +127,109 @@ class _ListaContactosPageState extends State<ListaContactosPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Escucha de manera reactiva los cambios en el estado del proveedor
+    final provider = context.watch<ContactoProvider>();
+    
     return Scaffold(
-      appBar: AppBar(title: const Text('Mis Contactos')),
-      body: FutureBuilder<List<Contacto>>(
-        future: contactoDao.getAll(),
-        builder: (context, snapshot) {
+      appBar: AppBar(
+        title: const Text('Mis Contactos'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.group_add),
+            tooltip: 'Agregar contactos de prueba',
+            onPressed: () async {
+              final contactosDePrueba = [
+                Contacto(nombre: 'Tania (Prueba)', telefono: '5551001001'),
+                Contacto(nombre: 'Briseida (Prueba)', telefono: '5552002002'),
+                Contacto(nombre: 'Carlos (Prueba)', telefono: '5553003003'),
+              ];
+
+              try {
+                await context.read<ContactoProvider>().agregarMultiplesContactos(contactosDePrueba);
+                
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Contactos de prueba agregados'), backgroundColor: Colors.green),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Error en transacción: $e'), backgroundColor: Colors.red),
+                  );
+                }
+              }
+            },
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(8.0),
+            child: TextField(
+              decoration: const InputDecoration(
+                labelText: 'Buscar contacto...',
+                prefixIcon: Icon(Icons.search),
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (value) {
+                // Filtra la lista de contactos en tiempo real
+                context.read<ContactoProvider>().buscarContactos(value);
+              },
+            ),
+          ),
           
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final contactos = snapshot.data ?? [];
-
-          if (contactos.isEmpty) {
-            return const Center(child: Text('No hay contactos todavía. ¡Agrega uno!'));
-          }
-
-          return ListView.builder(
-            itemCount: contactos.length,
-            itemBuilder: (context, index) {
-              final contacto = contactos[index];
-              return ListTile(
-                leading: CircleAvatar(child: Text(contacto.nombre[0].toUpperCase())), 
-                title: Text(contacto.nombre),
-                subtitle: Text(contacto.telefono),
-                // Usamos un Row en el trailing para poner dos botones (Editar y Borrar)
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Botón Update
-                    IconButton(
-                      icon: const Icon(Icons.edit, color: Colors.blue),
-                      onPressed: () => _mostrarFormularioDialog(contacto),
-                    ),
-                    // Botón Delete
-                    IconButton(
-                      icon: const Icon(Icons.delete, color: Colors.red),
-                      onPressed: () async {
-                        await contactoDao.delete(contacto.id!);
-                        _refrescarLista();
+          Expanded(
+            child: provider.isLoading 
+              ? const Center(child: CircularProgressIndicator())
+              : provider.contactos.isEmpty
+                  ? const Center(child: Text('No se encontraron contactos.'))
+                  : ListView.builder(
+                      itemCount: provider.contactos.length,
+                      itemBuilder: (context, index) {
+                        final contacto = provider.contactos[index];
+                        
+                        return Dismissible(
+                          key: Key(contacto.id.toString()),
+                          direction: DismissDirection.endToStart, 
+                          background: Container(
+                            color: Colors.red,
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: const Icon(Icons.delete, color: Colors.white),
+                          ),
+                          onDismissed: (direction) {
+                            provider.eliminarContacto(contacto.id!);
+                            
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('${contacto.nombre} eliminado')),
+                            );
+                          },
+                          child: ListTile(
+                            leading: CircleAvatar(
+                              backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                              child: Text(
+                                contacto.nombre[0].toUpperCase(),
+                                style: TextStyle(color: Theme.of(context).colorScheme.onPrimaryContainer),
+                              ),
+                            ), 
+                            title: Text(contacto.nombre),
+                            subtitle: Text(contacto.telefono),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () => _mostrarFormularioDialog(contacto),
+                            ),
+                          ),
+                        );
                       },
                     ),
-                  ],
-                ),
-              );
-            },
-          );
-        },
+          ),
+        ],
       ),
-      // Botón Create
+      
       floatingActionButton: FloatingActionButton(
-        onPressed: () => _mostrarFormularioDialog(), // Se llama vacío
+        onPressed: () => _mostrarFormularioDialog(),
         child: const Icon(Icons.add),
       ),
     );
